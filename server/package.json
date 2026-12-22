@@ -15,7 +15,8 @@
     "notebook": "tsx training/hacer-notebook.ts",
     "notebook:publicar": "tsx training/hacer-notebook.ts && gh gist edit 65e8b3fe978bf368c0563d168e41710f --filename derechovial_colab.ipynb training/derechovial_colab.ipynb",
     "datos:publicar": "gh gist edit 65e8b3fe978bf368c0563d168e41710f --filename datos_derechovial.jsonl scripts/out/sintetico/crudo.jsonl",
-    "importar-comparacion": "tsx --env-file-if-exists=.env scripts/importar-comparacion.ts"
+    "importar-comparacion": "tsx --env-file-if-exists=.env scripts/importar-comparacion.ts",
+    "frecuencia-infracciones": "tsx scripts/frecuencia-infracciones.ts"
   },
   "keywords": [],
   "author": "",

@@ -15,6 +15,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { pathToFileURL } from 'node:url';
 import { FRAGMENTOS, UMA_2026, type Fragmento } from '../src/kb.js';
 import { sistemaPara } from '../src/prompt.js';
+import { SITUACIONES, type Situacion } from './situaciones.js';
 
 const N = Number(process.env.N ?? 100);
 const MODELO = process.env.MODELO ?? process.env.GEMINI_MODEL ?? 'gemini-3.1-flash-lite';
@@ -36,9 +37,24 @@ const ESTILOS = [
   'después del hecho: ya le pusieron la multa o se llevaron el auto y quiere saber qué sigue',
 ];
 
+// Infracciones reales (Datos Abiertos CDMX): las fracciones que más se multan reciben más preguntas.
+// Peso = 1 + 200 × su parte del total, así la más común (≈24%) pesa ≈48 y ninguna fracción queda fuera.
+const FRECUENCIA: Record<string, number> = JSON.parse(readFileSync(new URL('../data/frecuencia-infracciones.json', import.meta.url), 'utf8')).por_fragmento;
+const TOTAL_INFRACCIONES = Object.values(FRECUENCIA).reduce((a, b) => a + b, 0);
+export const pesoFragmento = (f: Fragmento) => 1 + 200 * (FRECUENCIA[f.referencia] ?? 0) / TOTAL_INFRACCIONES;
+export const rondas = (f: Fragmento) => 1 + Math.min(4, Math.floor((pesoFragmento(f) - 1) / 8));
+
 // ---------- utilidades ----------
 const dormir = (ms: number) => new Promise(r => setTimeout(r, ms));
 class SinCuota extends Error {}
+
+// Orden aleatorio ponderado (Efraimidis–Spirakis) con semilla: los de más peso tienden a salir antes.
+export function ordenPonderado<T>(xs: T[], peso: (x: T) => number, semilla = 42) {
+  // Park–Miller: con enteros menores a 2^53 da exactamente los mismos números en JavaScript y en Python.
+  let s = semilla;
+  const rnd = () => (s = (s * 48271) % 2147483647) / 2147483647;
+  return xs.map(x => ({ x, k: -Math.log(rnd()) / peso(x) })).sort((a, b) => a.k - b.k).map(o => o.x);
+}
 
 // Pseudoaleatorio con semilla: el mismo N da siempre los mismos fragmentos.
 function mezclar<T>(xs: T[], semilla = 42) {
@@ -69,6 +85,9 @@ async function gemini(body: object): Promise<string> {
 
 // ---------- 1. preguntas ----------
 type Pregunta = { pregunta: string; estilo: string; puntos_clave: string[] };
+const ESQUEMA = { type: 'ARRAY', items: { type: 'OBJECT', required: ['pregunta', 'estilo', 'puntos_clave'], properties: {
+  pregunta: { type: 'STRING' }, estilo: { type: 'STRING' }, puntos_clave: { type: 'ARRAY', items: { type: 'STRING' } },
+} } };
 
 async function preguntasPara(f: Fragmento, estilos: string[]): Promise<Pregunta[]> {
   const prompt = `Este es un fragmento del Reglamento de Tránsito de la Ciudad de México:
@@ -86,12 +105,26 @@ Reglas:
 - En "puntos_clave" pon de 1 a 3 hechos concretos del fragmento que una buena respuesta debe mencionar.`;
   const texto = await gemini({
     contents: [{ role: 'user', parts: [{ text: prompt }] }],
-    generationConfig: {
-      responseMimeType: 'application/json',
-      responseSchema: { type: 'ARRAY', items: { type: 'OBJECT', required: ['pregunta', 'estilo', 'puntos_clave'], properties: {
-        pregunta: { type: 'STRING' }, estilo: { type: 'STRING' }, puntos_clave: { type: 'ARRAY', items: { type: 'STRING' } },
-      } } },
-    },
+    generationConfig: { responseMimeType: 'application/json', responseSchema: ESQUEMA },
+  });
+  return (JSON.parse(texto) as Pregunta[]).filter(p => p.pregunta?.trim());
+}
+
+async function preguntasParaSituacion(s: Situacion, estilos: string[]): Promise<Pregunta[]> {
+  const prompt = `Esta es una situación real que viven conductores en la Ciudad de México:
+
+${s.texto}
+
+Escribe ${estilos.length} preguntas realistas que haría la persona en esa situación. Una por cada estilo, en este orden:
+${estilos.map((e, i) => `${i + 1}. ${e}`).join('\n')}
+
+Reglas:
+- Escribe como habla la gente, en primera persona, con detalles concretos de su caso (dónde, qué le dijeron, qué trae).
+- No menciones números de artículo ni leyes.
+- En "puntos_clave" pon de 1 a 3 cosas que la persona necesita saber para resolver su caso.`;
+  const texto = await gemini({
+    contents: [{ role: 'user', parts: [{ text: prompt }] }],
+    generationConfig: { responseMimeType: 'application/json', responseSchema: ESQUEMA },
   });
   return (JSON.parse(texto) as Pregunta[]).filter(p => p.pregunta?.trim());
 }
@@ -169,6 +202,25 @@ export function revisar(system: string, respuesta: string, objetivo: string) {
   };
 }
 
+// Fracciones del Reglamento (más rondas y más arriba las que más se multan) y situaciones reales,
+// intercaladas: una situación cada dos fracciones. El notebook (tareas()) arma la misma lista.
+export type Tarea = { clave: string; fragmento: number; referencia: string; articulo: string; preguntar: (e: string[]) => Promise<Pregunta[]> };
+export function listaTareas(): Tarea[] {
+  // Las fracciones que más se multan tienen varias rondas de 4 preguntas (hasta 5 rondas = 20 preguntas).
+  const fracciones: Tarea[] = ordenPonderado(
+    FRAGMENTOS.filter(f => f.texto_literal.length >= 120).flatMap(f => Array.from({ length: rondas(f) }, (_, r) => ({ f, r }))),
+    ({ f }) => pesoFragmento(f),
+  ).map(({ f, r }) => ({ clave: r ? `${f.id}r${r}` : String(f.id), fragmento: f.id, referencia: f.referencia, articulo: f.articulo, preguntar: e => preguntasPara(f, e) }));
+  // fragmento -2: situaciones, siempre para entrenar (no tienen una fracción de prueba).
+  const situaciones: Tarea[] = SITUACIONES.map(x => ({ clave: `sit-${x.id}`, fragmento: -2, referencia: `Situación (${x.fuente}): ${x.id}`, articulo: '', preguntar: e => preguntasParaSituacion(x, e) }));
+  const tareas: Tarea[] = [];
+  while (fracciones.length || situaciones.length) {
+    tareas.push(...fracciones.splice(0, 2));
+    if (situaciones.length) tareas.push(situaciones.shift()!);
+  }
+  return tareas;
+}
+
 // ---------- principal ----------
 type Registro = {
   id: string; fragmento: number; referencia: string; articulo: string; estilo: string; puntos_clave: string[];
@@ -182,17 +234,17 @@ async function main() {
   const listos = new Set(hechos.map(h => h.id));
   console.log(`Modelo ${MODELO}. Ya hay ${hechos.length} ejemplos; meta ${N}.`);
 
-  const candidatos = mezclar(FRAGMENTOS.filter(f => f.texto_literal.length >= 120));
+  const tareas = listaTareas();
   let llamadas = 0;
   try {
-    for (const [k, f] of candidatos.entries()) {
+    for (const [k, t] of tareas.entries()) {
       if (hechos.length >= N) break;
-      if (listos.has(`${f.id}-0`)) continue;
+      if (listos.has(`${t.clave}-0`)) continue;
       const estilos = Array.from({ length: POR_FRAGMENTO }, (_, i) => ESTILOS[(k + i) % ESTILOS.length]);
       if (llamadas++) await dormir(PAUSA);
       let preguntas: Pregunta[];
-      try { preguntas = await preguntasPara(f, estilos); }
-      catch (e) { if (e instanceof SinCuota) throw e; console.warn(`  ${f.referencia}: no se pudieron generar preguntas (${e})`); continue; }
+      try { preguntas = await t.preguntar(estilos); }
+      catch (e) { if (e instanceof SinCuota) throw e; console.warn(`  ${t.referencia}: no se pudieron generar preguntas (${e})`); continue; }
 
       for (const [i, p] of preguntas.slice(0, POR_FRAGMENTO).entries()) {
         if (hechos.length >= N) break;
@@ -201,13 +253,13 @@ async function main() {
         try { r = await responder(p.pregunta); }
         catch (e) { if (e instanceof SinCuota) throw e; console.warn(`  respuesta fallida (${e})`); continue; }
         const reg: Registro = {
-          id: `${f.id}-${i}`, fragmento: f.id, referencia: f.referencia, articulo: f.articulo, estilo: estilos[i] ?? p.estilo,
+          id: `${t.clave}-${i}`, fragmento: t.fragmento, referencia: t.referencia, articulo: t.articulo, estilo: estilos[i] ?? p.estilo,
           puntos_clave: p.puntos_clave, pregunta: p.pregunta, system: r.system, respuesta: r.respuesta,
-          revision: revisar(r.system, r.respuesta, f.articulo),
+          revision: revisar(r.system, r.respuesta, t.articulo),
         };
         appendFileSync(CRUDO, JSON.stringify(reg) + '\n');
         hechos.push(reg);
-        console.log(`${String(hechos.length).padStart(4)}/${N} ${reg.revision.ok ? 'OK   ' : 'RECH.'} ${f.referencia} · ${p.pregunta.slice(0, 60).replace(/\n/g, ' ')}`);
+        console.log(`${String(hechos.length).padStart(4)}/${N} ${reg.revision.ok ? 'OK   ' : 'RECH.'} ${t.referencia} · ${p.pregunta.slice(0, 60).replace(/\n/g, ' ')}`);
       }
     }
   } catch (e) {
@@ -239,6 +291,8 @@ function exportar(hechos: Registro[]) {
   writeFileSync(new URL('rechazados.jsonl', DIR), malos.map(h => JSON.stringify({ ...h, system: undefined })).join('\n') + '\n');
 
   const pct = (a: number) => hechos.length ? `${Math.round(100 * a / hechos.length)}%` : '0%';
+  const deFraccion = hechos.filter(h => h.fragmento >= 0); // las situaciones y la comparación no tienen artículo de origen
+  const pctF = (a: number) => deFraccion.length ? `${Math.round(100 * a / deFraccion.length)}%` : '0%';
   const md = [
     `# Datos sintéticos: revisión`,
     ``,
@@ -248,8 +302,8 @@ function exportar(hechos: Registro[]) {
     `| Ejemplos generados | ${hechos.length} |`,
     `| Pasaron la revisión automática | ${buenos.length} (${pct(buenos.length)}) |`,
     `| Para entrenar / para probar | ${train.length} / ${test.length} |`,
-    `| Citan el artículo del que salió la pregunta | ${pct(hechos.filter(h => h.revision.cita_objetivo).length)} |`,
-    `| La búsqueda encontró ese artículo | ${pct(hechos.filter(h => h.revision.objetivo_en_contexto).length)} |`,
+    `| Citan el artículo del que salió la pregunta | ${pctF(deFraccion.filter(h => h.revision.cita_objetivo).length)} |`,
+    `| La búsqueda encontró ese artículo | ${pctF(deFraccion.filter(h => h.revision.objetivo_en_contexto).length)} |`,
     ``,
     `La revisión automática rechaza respuestas que citan artículos que no se le dieron, citas textuales que no existen en el Reglamento y cálculos en pesos que no cuadran con UMA = ${UMA_2026}. **No revisa si la respuesta es correcta en el fondo:** lee una muestra antes de entrenar.`,
     ``,

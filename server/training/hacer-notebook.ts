@@ -9,6 +9,7 @@
 // del código de la app, así que el notebook no se desfasa: vuelve a correr esto si cambian.
 //   npx tsx training/hacer-notebook.ts
 import { readFileSync, writeFileSync } from 'node:fs';
+import { SITUACIONES } from '../scripts/situaciones.js';
 import { FUENTE, UMA_2026 } from '../src/kb.js';
 import { NOTA_BUSQUEDA, SIEMPRE, SINONIMOS, SISTEMA } from '../src/prompt.js';
 import { PREGUNTAS } from '../scripts/preguntas-eval.js';
@@ -21,6 +22,7 @@ export const COLAB_URL = `https://colab.research.google.com/gist/${GIST}/derecho
 export const DATOS_URL = `https://gist.githubusercontent.com/${GIST}/raw/datos_derechovial.jsonl`;
 const BOTON = `[![Abrir en Colab](https://colab.research.google.com/assets/colab-badge.svg)](${COLAB_URL})`;
 const datos = JSON.parse(readFileSync(new URL('../data/articulos.json', import.meta.url), 'utf8'));
+const frecuencia = JSON.parse(readFileSync(new URL('../data/frecuencia-infracciones.json', import.meta.url), 'utf8'));
 
 const py = (s: string) => JSON.stringify(s); // literal de texto válido en Python
 const regexPy = (r: RegExp) => `re.compile(${py(r.source)}${r.flags.includes('i') ? ', re.I' : ''})`;
@@ -401,6 +403,61 @@ Reglas:
         "generationConfig": {"responseMimeType": "application/json", "responseSchema": ESQUEMA}})
     return [p for p in json.loads(texto) if p.get("pregunta", "").strip()]
 
+def preguntas_para_situacion(s, estilos):
+    lista = "\n".join(f"{i + 1}. {e}" for i, e in enumerate(estilos))
+    prompt = f"""Esta es una situación real que viven conductores en la Ciudad de México:
+
+{s['texto']}
+
+Escribe {len(estilos)} preguntas realistas que haría la persona en esa situación. Una por cada estilo, en este orden:
+{lista}
+
+Reglas:
+- Escribe como habla la gente, en primera persona, con detalles concretos de su caso (dónde, qué le dijeron, qué trae).
+- No menciones números de artículo ni leyes.
+- En "puntos_clave" pon de 1 a 3 cosas que la persona necesita saber para resolver su caso."""
+    texto = gemini(MODELO_GENERADOR, {"contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {"responseMimeType": "application/json", "responseSchema": ESQUEMA}})
+    return [p for p in json.loads(texto) if p.get("pregunta", "").strip()]
+
+# Infracciones reales (Datos Abiertos CDMX, SSC, CC BY 4.0): las fracciones que más se multan reciben más preguntas.
+FRECUENCIA = ${JSON.stringify(frecuencia.por_fragmento)}
+TOTAL_INFRACCIONES = sum(FRECUENCIA.values())
+
+def peso_fragmento(f):
+    return 1 + 200 * FRECUENCIA.get(f["referencia"], 0) / TOTAL_INFRACCIONES
+
+def rondas(f):
+    return 1 + min(4, int((peso_fragmento(f) - 1) // 8))
+
+def orden_ponderado(xs, peso, semilla=42):
+    """Orden aleatorio ponderado con semilla (igual que en sintetico.ts): los de más peso tienden a salir antes."""
+    s, llaves = semilla, []
+    for x in xs:
+        s = (s * 48271) % 2147483647
+        llaves.append(-math.log(s / 2147483647) / peso(x))
+    orden = sorted(range(len(xs)), key=lambda i: llaves[i])
+    return [xs[i] for i in orden]
+
+# Situaciones reales (protocolo de la SSC y dudas frecuentes en la prensa), escritas con palabras propias.
+SITUACIONES = ${JSON.stringify(SITUACIONES.map(({ id, fuente, texto }) => ({ id, fuente, texto })))}
+
+def tareas():
+    """Fracciones del Reglamento (más rondas para las más multadas) intercaladas con situaciones: una cada dos fracciones."""
+    pares = [(f, r) for f in FRAGMENTOS if len(f["texto_literal"]) >= 120 for r in range(rondas(f))]
+    fracciones = [{"clave": f"{f['id']}r{r}" if r else str(f["id"]), "fragmento": f["id"], "referencia": f["referencia"],
+                   "articulo": f["articulo"], "preguntar": (lambda e, f=f: preguntas_para(f, e))}
+                  for f, r in orden_ponderado(pares, lambda p: peso_fragmento(p[0]))]
+    situaciones = [{"clave": f"sit-{s['id']}", "fragmento": -2, "referencia": f"Situación ({s['fuente']}): {s['id']}",
+                    "articulo": "", "preguntar": (lambda e, s=s: preguntas_para_situacion(s, e))} for s in SITUACIONES]
+    salida = []
+    while fracciones or situaciones:
+        salida += fracciones[:2]
+        del fracciones[:2]
+        if situaciones:
+            salida.append(situaciones.pop(0))
+    return salida
+
 def responder(pregunta):
     system = system_para([pregunta], max_fragmentos=FRAGMENTOS_CONTEXTO)
     respuesta = gemini(MODELO_GENERADOR, {"systemInstruction": {"parts": [{"text": system}]},
@@ -433,22 +490,20 @@ def generar():
     hechos = leer_crudo()
     listos = {h["id"] for h in hechos}
     print(f"Generador: {MODELO_GENERADOR}. Ya hay {len(hechos)} ejemplos; meta {N_EJEMPLOS}.")
-    candidatos = [f for f in FRAGMENTOS if len(f["texto_literal"]) >= 120]
-    random.Random(42).shuffle(candidatos)
     try:
-        for k, f in enumerate(candidatos):
+        for k, t in enumerate(tareas()):
             if len(hechos) >= N_EJEMPLOS:
                 break
-            if f"{f['id']}-0" in listos:
+            if f"{t['clave']}-0" in listos:
                 continue
             estilos = [ESTILOS[(k + i) % len(ESTILOS)] for i in range(POR_FRAGMENTO)]
             time.sleep(PAUSA_SEGUNDOS)
             try:
-                preguntas = preguntas_para(f, estilos)
+                preguntas = t["preguntar"](estilos)
             except SinCuota:
                 raise
             except Exception as e:
-                print(f"  {f['referencia']}: no se generaron preguntas ({str(e)[:120]})"); continue
+                print(f"  {t['referencia']}: no se generaron preguntas ({str(e)[:120]})"); continue
             for i, p in enumerate(preguntas[:POR_FRAGMENTO]):
                 if len(hechos) >= N_EJEMPLOS:
                     break
@@ -459,14 +514,14 @@ def generar():
                     raise
                 except Exception as e:
                     print(f"  respuesta fallida ({str(e)[:120]})"); continue
-                reg = {"id": f"{f['id']}-{i}", "fragmento": f["id"], "referencia": f["referencia"], "articulo": f["articulo"],
+                reg = {"id": f"{t['clave']}-{i}", "fragmento": t["fragmento"], "referencia": t["referencia"], "articulo": t["articulo"],
                        "estilo": estilos[i], "puntos_clave": p.get("puntos_clave", []), "pregunta": p["pregunta"],
-                       "system": system, "respuesta": respuesta, "revision": revisar(system, respuesta, f["articulo"])}
+                       "system": system, "respuesta": respuesta, "revision": revisar(system, respuesta, t["articulo"])}
                 with open(CRUDO, "a", encoding="utf-8") as fh:
                     fh.write(json.dumps(reg, ensure_ascii=False) + "\n")
                 hechos.append(reg)
                 estado = "OK   " if reg["revision"]["ok"] else "RECH."
-                print(f"{len(hechos):4}/{N_EJEMPLOS} {estado} {f['referencia']} · {p['pregunta'][:60]!r}")
+                print(f"{len(hechos):4}/{N_EJEMPLOS} {estado} {t['referencia']} · {p['pregunta'][:60]!r}")
     except SinCuota as e:
         print(f"\n⏸️ {e}. Lo generado está en Drive; vuelve a ejecutar mañana para continuar, o entrena con lo que hay.")
     return hechos
@@ -494,8 +549,10 @@ def exportar(hechos):
             fh.write("".join(linea(h) + "\n" for h in filas))
     n = len(hechos) or 1
     print(f"\n{len(hechos)} generados · {len(buenos)} aprobados ({100 * len(buenos) // n}%) → entrenar {len(train)}, probar {len(test)}")
-    print(f"Citan el artículo de origen: {100 * sum(h['revision']['cita_objetivo'] for h in hechos) // n}% · "
-          f"la búsqueda lo encontró: {100 * sum(h['revision']['objetivo_en_contexto'] for h in hechos) // n}%")
+    de_fraccion = [h for h in hechos if h["fragmento"] >= 0]  # situaciones y comparación no tienen artículo de origen
+    nf = len(de_fraccion) or 1
+    print(f"Citan el artículo de origen: {100 * sum(h['revision']['cita_objetivo'] for h in de_fraccion) // nf}% · "
+          f"la búsqueda lo encontró: {100 * sum(h['revision']['objetivo_en_contexto'] for h in de_fraccion) // nf}%")
     for h in hechos:
         if not h["revision"]["ok"]:
             print(f"  ❌ {h['id']} ({h['referencia']}): {'; '.join(h['revision']['problemas'])}")

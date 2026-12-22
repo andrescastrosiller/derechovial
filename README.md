@@ -130,6 +130,13 @@ Las respuestas de la comparación de modelos (Claude y Gemini, `scripts/out/resp
 
 También puedes generar los datos en tu PC con `npm run sintetico` (`N=1000 npm run sintetico` para más). Para que el notebook los reutilice, súbelos con `npm run datos:publicar`: el notebook los descarga solo.
 
+### Qué preguntas genera
+
+El generador no reparte las preguntas al azar entre las fracciones del Reglamento:
+
+- **Según las multas reales.** `data/frecuencia-infracciones.json` cuenta las 249,251 infracciones que levantaron los agentes de la SSC con equipo electrónico de enero a septiembre de 2025 (Datos Abiertos CDMX). Las fracciones que más se multan salen antes y reciben hasta 5 rondas de preguntas. La más común es el Art. 30, fr. V (estacionarse donde hay señal o guarnición amarilla): 24% de todas las multas. Actualízalo con `npm run frecuencia-infracciones` en `server/`.
+- **Situaciones reales.** `server/scripts/situaciones.ts` tiene 29 situaciones que no salen de una sola fracción: cómo debe identificarse el agente, la grúa con alguien adentro, qué piden en el depósito, la fotocívica, el carril del Metrobús. Vienen del Protocolo de Actuación Policial de la SSC en materia de circulación (Acuerdo 56/2015) y de dudas que la prensa trata seguido. El protocolo es de 2015 y nombra al Reglamento anterior, así que solo inspira las preguntas: las respuestas se basan únicamente en el Reglamento vigente.
+
 El modelo entrenado aprende el estilo y la jerga. Los artículos le siguen llegando en el prompt, así que no inventa el Reglamento de memoria.
 
 ## Contribuir
@@ -143,3 +150,5 @@ Nunca subas claves: van en `server/.env`, que git ignora.
 ## Licencia
 
 El código está bajo la [licencia MIT](LICENSE). El texto del Reglamento de Tránsito de la Ciudad de México es una publicación oficial del Gobierno de la Ciudad de México ([fuente](https://paot.org.mx/centro/reglamentos/df/pdf/2025/RGTO_TRANSITO_CDMX_10_10_2025.pdf)).
+
+`server/data/frecuencia-infracciones.json` se calcula con [Infracciones al Reglamento de Tránsito de la Ciudad de México, Equipos Electrónicos](https://datos.cdmx.gob.mx/dataset/infracciones-al-reglamento-de-transito-de-la-ciudad-de-mexico-equipos-electronicos), de la Secretaría de Seguridad Ciudadana, publicado en Datos Abiertos CDMX bajo la licencia [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/deed.es). Solo se guardan conteos por fracción, sin ubicaciones ni folios.
