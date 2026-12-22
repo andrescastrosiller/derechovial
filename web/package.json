@@ -12,12 +12,18 @@
     "android:sync": "npm run build:android && cap sync android",
     "android:local": "tsc -b && vite build --mode android-local && cross-env-shell CAP_LOCAL=1 cap sync android",
     "android:open": "cap open android",
-    "android:apk": "cd android && gradlew assembleDebug"
+    "android:apk": "cd android && gradlew assembleDebug",
+    "build:ios": "tsc -b && vite build --mode ios",
+    "ios:sync": "npm run build:ios && cap sync ios",
+    "ios:local": "tsc -b && vite build --mode ios-local && cap sync ios",
+    "ios:open": "cap open ios",
+    "ios:assets": "npx @capacitor/assets generate --ios --assetPath assets/ios"
   },
   "dependencies": {
     "@capacitor/android": "^9.2.0",
     "@capacitor/app": "^9.0.3",
     "@capacitor/core": "^9.2.0",
+    "@capacitor/ios": "^9.2.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

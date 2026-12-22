@@ -9,8 +9,8 @@ export default defineConfig(({ mode }) => ({
   plugins: [
     react(),
     VitePWA({
-      // En la app Android los archivos ya vienen dentro del APK: sin service worker.
-      disable: mode.startsWith('android'),
+      // En las apps Android e iPhone los archivos ya vienen dentro de la app: sin service worker.
+      disable: mode.startsWith('android') || mode.startsWith('ios'),
       registerType: 'autoUpdate',
       injectRegister: 'script',
       includeAssets: ['icon.svg'],

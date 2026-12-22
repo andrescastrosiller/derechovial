@@ -6,7 +6,7 @@
 
 **Tus derechos frente a un agente de tránsito en la Ciudad de México, en el celular y con el artículo exacto del Reglamento.**
 
-DerechoVial es una app web (PWA) y Android para conductores en la CDMX:
+DerechoVial es una app web (PWA), Android y iPhone para conductores en la CDMX:
 
 - **Guías paso a paso** para cuando te detiene un agente, el alcoholímetro, la grúa y el corralón, y las multas. Funcionan sin internet.
 - **Multas en UMA y en pesos** (mínima, media y máxima), con el descuento del 50% por pronto pago y cuenta regresiva del plazo.
@@ -104,6 +104,34 @@ El APK queda en `web/android/app/build/outputs/apk/debug/app-debug.apk`. Para Pl
 - Íconos y pantalla de inicio: edita `web/assets/*.svg` y corre `npx @capacitor/assets generate --android`.
 - Nombre e identificador (`mx.derechovial.app`): `web/capacitor.config.ts` y `web/android/app/src/main/res/values/strings.xml`.
 - El servidor permite que la app llame al chat (CORS para `https://localhost`). Para permitir otros orígenes usa `ORIGENES_EXTRA`.
+
+## App de iPhone
+
+La app de iPhone está en `web/ios` (Capacitor, igual que la de Android): lleva la web app dentro, funciona sin internet y el chat llama al servidor publicado.
+
+**Necesitas una Mac.** Xcode solo existe para macOS, así que desde Windows no se puede compilar ni probar en el simulador. Lo que sí se puede hacer desde Windows: editar la web (`web/src`) y empujar a GitHub; el CI compila la app de iPhone en una Mac de GitHub y avisa si algo falla.
+
+**Una sola vez (en la Mac):**
+
+1. Instala [Xcode](https://apps.apple.com/app/xcode/id497799835) desde la App Store y ábrelo una vez para que instale sus componentes.
+2. Pon la URL del servidor en `web/.env.ios` (la misma que en `web/.env.android`). Este archivo queda dentro de la app, así que no pongas claves ahí.
+
+**Cada vez que cambies la web:**
+
+```
+cd web
+npm install
+npm run ios:sync    # compila la web en modo ios y la copia a web/ios
+npm run ios:open    # abre el proyecto en Xcode: elige un iPhone del simulador y ▶ Run
+```
+
+**Probar en tu propio iPhone:** conéctalo por cable, en Xcode ve a *App → Signing & Capabilities*, elige tu Apple ID en *Team* y ▶ Run. Con un Apple ID gratis la app dura 7 días en el teléfono; para TestFlight o la App Store necesitas el Apple Developer Program (99 USD al año) y *Product → Archive*.
+
+**Probar contra tu servidor local** (con `cd server; npm run dev` corriendo en la Mac): `npm run ios:local` y ▶ Run en el simulador. Antes de publicar vuelve a correr `npm run ios:sync`.
+
+- Íconos y pantalla de inicio: edita `web/assets/ios/*.svg` y corre `npm run ios:assets`. El ícono de iPhone va cuadrado y sin transparencia (iOS redondea las esquinas solo), por eso tiene su propia copia.
+- Permiso de ubicación, barra de estado y otros ajustes de iOS: `web/ios/App/App/Info.plist`. Versión e identificador: en Xcode, *App → General*.
+- El servidor ya permite que la app de iPhone llame al chat (origen `capacitor://localhost`).
 
 ## Entrenar un modelo propio (datos sintéticos + Colab)
 

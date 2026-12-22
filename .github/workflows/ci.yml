@@ -42,3 +42,28 @@ jobs:
       - name: Servidor — prueba del chat (IA simulada, sin claves)
         working-directory: server
         run: npm run test:chat
+
+  ios:
+    # Compila la app de iPhone para el simulador (sin firmar), para revisar desde Windows que sí compila.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Web — compilar en modo iOS y copiar a web/ios
+        working-directory: web
+        run: |
+          npm ci
+          npm run ios:sync
+
+      - name: Xcode — compilar para el simulador
+        working-directory: web/ios/App
+        run: |
+          xcodebuild -project App.xcodeproj -scheme App -configuration Debug \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO build
