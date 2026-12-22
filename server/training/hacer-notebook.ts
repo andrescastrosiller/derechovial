@@ -54,7 +54,8 @@ El modelo aprende **cómo responder**: pasos cortos, citas, cálculo de multas y
 2. **GPU:** *Entorno de ejecución → Cambiar tipo de entorno de ejecución → T4 GPU*.
 3. *Entorno de ejecución → Ejecutar todas*. Todo se guarda en Google Drive, en la carpeta \`derechovial\`. Si Colab se desconecta, vuelve a ejecutar todo: continúa donde se quedó.
 
-**Tiempos con el plan gratuito:** generar 100 ejemplos tarda ~20–30 min, entrenar ~20–40 min y evaluar ~30 min.
+**Tiempos con el plan gratuito:** generar 100 ejemplos nuevos tarda ~20–30 min, entrenar ~20–40 min y evaluar ~30 min.
+**Varias corridas:** los ejemplos se acumulan en Drive y nunca se repiten. Al entrenar de nuevo, el modelo anterior se mueve solo a \`versiones/\` y al final se compara con el nuevo.
 **Tip:** la generación no usa la GPU. Puedes generar primero con un entorno sin GPU y después cambiar a T4 para entrenar: los datos quedan en Drive.
 `);
 
@@ -62,7 +63,7 @@ code(String.raw`
 # @title ⚙️ Configuración
 USAR_DATOS_PUBLICADOS = True      # @param {type:"boolean"}
 GENERAR_DATOS = True              # @param {type:"boolean"}
-N_EJEMPLOS = 100                  # @param {type:"integer"}
+N_EJEMPLOS = 300                  # @param {type:"integer"}
 MODELO_GENERADOR = "gemini-3.1-flash-lite"  # @param ["gemini-3.1-flash-lite", "gemini-3.8-flash", "gemini-3.1-pro-preview"] {allow-input: true}
 FRAGMENTOS_CONTEXTO = 8           # @param {type:"integer"}
 PAUSA_SEGUNDOS = 4.5              # @param {type:"number"}
@@ -75,7 +76,8 @@ CARPETA = "/content/drive/MyDrive/derechovial"  # @param {type:"string"}
 
 # USAR_DATOS_PUBLICADOS: descarga los ejemplos que ya se generaron en la PC (no gasta cuota de Gemini).
 # GENERAR_DATOS: genera con Gemini los que falten hasta N_EJEMPLOS. Desactívalo para no gastar cuota.
-# N_EJEMPLOS: total de pares pregunta-respuesta (4 por fracción del Reglamento). 300-1000 da mejores resultados.
+# N_EJEMPLOS: total de pares pregunta-respuesta (contando los que ya hay en Drive). Si ya tienes más, no genera nada nuevo:
+#   súbelo para generar más. 300-1000 da mejores resultados. Las fracciones que más se multan y las situaciones reales van primero.
 # MODELO_GENERADOR: el modelo que escribe las respuestas modelo. Uno más fuerte = mejores datos (el plan gratis limita las solicitudes por día).
 # FRAGMENTOS_CONTEXTO: fracciones que elige la búsqueda por ejemplo (la app usa 12). Menos = ejemplos más cortos y entrenamiento más rápido.
 # MAX_LEN: tokens máximos por ejemplo. Si la T4 se queda sin memoria, baja a 8192 o usa Qwen3-1.7B.
@@ -649,6 +651,24 @@ else:
 
 code(String.raw`
 # @title 🏋️ Entrenar
+import shutil, datetime
+
+def archivar_version_anterior():
+    """Mueve el modelo anterior (lora, info, evaluación, gguf) a versiones/vN_fecha para compararlo después."""
+    if not os.path.exists(f"{CARPETA}/lora"):
+        return
+    os.makedirs(f"{CARPETA}/versiones", exist_ok=True)
+    n = 1 + sum(1 for d in os.listdir(f"{CARPETA}/versiones") if re.match(r"v\d+_", d))
+    fecha = datetime.datetime.fromtimestamp(os.path.getmtime(f"{CARPETA}/lora")).strftime("%Y-%m-%d_%H%M")
+    destino = f"{CARPETA}/versiones/v{n}_{fecha}"
+    os.makedirs(destino)
+    for nombre in ("lora", "info.json", "evaluacion.json", "gguf"):
+        if os.path.exists(f"{CARPETA}/{nombre}"):
+            shutil.move(f"{CARPETA}/{nombre}", f"{destino}/{nombre}")
+    print(f"📦 El modelo anterior quedó en {destino}")
+    if os.path.exists(f"{destino}/gguf"):
+        print("   (incluye su GGUF de ~2.5 GB: bórralo de Drive si necesitas espacio)")
+
 if ENTRENAR:
     import inspect
     from trl import SFTTrainer, SFTConfig
@@ -670,8 +690,13 @@ if ENTRENAR:
     trainer = train_on_responses_only(trainer, instruction_part=MARCAS[0], response_part=MARCAS[1])
     stats = trainer.train()
     print(f"Entrenado en {stats.metrics['train_runtime'] / 60:.0f} min · pérdida final {stats.metrics['train_loss']:.3f}")
+    archivar_version_anterior()                    # no pierde el modelo de la corrida anterior
     model.save_pretrained(f"{CARPETA}/lora")       # guarda ya, por si Colab se desconecta
     tokenizer.save_pretrained(f"{CARPETA}/lora")
+    with open(f"{CARPETA}/info.json", "w", encoding="utf-8") as fh:
+        json.dump({"fecha": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"), "modelo_base": MODELO_BASE, "epocas": EPOCAS,
+                   "ejemplos_entrenar": len(train_ds), "ejemplos_probar": n_test, "max_len": MAX_LEN,
+                   "perdida_final": round(stats.metrics["train_loss"], 4)}, fh, ensure_ascii=False, indent=1)
 else:
     print("ENTRENAR=False: se usa el adaptador guardado en Drive")
 `);
@@ -742,6 +767,48 @@ code(String.raw`
 for b, e in zip(RES["base"][1], RES["entrenado"][1]):
     display(Markdown(f"### {e['id']}\n> {e['pregunta']}\n\n#### Base ({b['hechos']}/{b['total']})\n\n{b['respuesta']}\n\n"
                      f"#### Entrenado ({e['hechos']}/{e['total']})\n\n{e['respuesta']}\n\n---"))
+`);
+
+code(String.raw`
+# @title 📈 Comparar con las versiones anteriores
+def leer_json(ruta):
+    try:
+        with open(ruta, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+def numero_version(d):
+    m = re.match(r"v(\d+)_", d)
+    return int(m.group(1)) if m else None
+
+dir_v = f"{CARPETA}/versiones"
+anteriores = sorted((d for d in (os.listdir(dir_v) if os.path.isdir(dir_v) else []) if numero_version(d)), key=numero_version)
+filas = []
+for nombre, ruta in [(d, f"{dir_v}/{d}") for d in anteriores] + [("actual", CARPETA)]:
+    ev, info = leer_json(f"{ruta}/evaluacion.json"), leer_json(f"{ruta}/info.json") or {}
+    if not ev or "entrenado" not in ev:
+        print(f"{nombre}: sin evaluación guardada, se omite")
+        continue
+    app, nuevas = ev["entrenado"]["app"], ev["entrenado"]["nuevas"]
+    filas.append({"version": nombre, "ejemplos": info.get("ejemplos_entrenar", "?"), "perdida": info.get("perdida_final", "?"),
+                  "app": sum(f["hechos"] for f in app), "app_total": sum(f["total"] for f in app),
+                  "por_pregunta": {f["id"]: f["hechos"] for f in app},
+                  "nuevas": f"{sum(f['ok'] for f in nuevas)}/{len(nuevas)}" if nuevas else "-"})
+
+if len(filas) < 2:
+    print("Todavía no hay versiones anteriores con evaluación: la comparación aparece desde la segunda vez que entrenes.")
+else:
+    base = RES["base"][1]
+    tabla = ["| Versión | Ejemplos | Pérdida final | Hechos clave (app) | Preguntas nuevas: pasan revisión |", "|---|---|---|---|---|",
+             f"| base (sin entrenar) | 0 | - | {sum(f['hechos'] for f in base)}/{sum(f['total'] for f in base)} | - |"]
+    tabla += [f"| {f['version']} | {f['ejemplos']} | {f['perdida']} | {f['app']}/{f['app_total']} | {f['nuevas']} |" for f in filas]
+    ids = list(filas[-1]["por_pregunta"])
+    detalle = ["| Pregunta de la app | " + " | ".join(f["version"] for f in filas) + " |", "|---" * (len(filas) + 1) + "|"]
+    detalle += [f"| {i} | " + " | ".join(str(f["por_pregunta"].get(i, "-")) for f in filas) + " |" for i in ids]
+    display(Markdown("\n".join(tabla) + "\n\n" + "\n".join(detalle) +
+        "\n\n*Los hechos clave de las 5 preguntas de la app son la comparación justa: son las mismas en todas las versiones. "
+        "Las preguntas nuevas cambian en cada corrida (la división entrenar/probar depende de los datos), úsalas solo como referencia.*"))
 `);
 
 // ---------- 4. probar ----------
