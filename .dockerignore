@@ -1,0 +1,7 @@
+**/node_modules
+**/dist
+**/.git
+server/data/*.pdf
+**/.env
+web/android
+web/assets

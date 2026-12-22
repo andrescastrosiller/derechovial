@@ -1,0 +1,34 @@
+{
+  "name": "reglamento-transito-cdmx-mcp",
+  "version": "1.0.0",
+  "description": "Servidor MCP con el texto literal del Reglamento de Tránsito de la Ciudad de México",
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/http.js",
+    "stdio": "node dist/stdio.js",
+    "dev": "tsx --env-file-if-exists=.env src/http.ts",
+    "test": "tsx test/smoke.ts",
+    "test:chat": "tsx test/chat.ts",
+    "build-kb": "node scripts/build-kb.mjs",
+    "build-embeddings": "tsx --env-file-if-exists=.env scripts/build-embeddings.ts",
+    "sintetico": "tsx --env-file-if-exists=.env scripts/sintetico.ts",
+    "notebook": "tsx training/hacer-notebook.ts",
+    "notebook:publicar": "tsx training/hacer-notebook.ts && gh gist edit 65e8b3fe978bf368c0563d168e41710f --filename derechovial_colab.ipynb training/derechovial_colab.ipynb",
+    "datos:publicar": "gh gist edit 65e8b3fe978bf368c0563d168e41710f --filename datos_derechovial.jsonl scripts/out/sintetico/crudo.jsonl",
+    "importar-comparacion": "tsx --env-file-if-exists=.env scripts/importar-comparacion.ts"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.23.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2"
+  },
+  "type": "module"
+}
